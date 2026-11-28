@@ -27,3 +27,6 @@ __pycache__/
 
 # Rendered / generated
 rendered/
+
+# Temporary compatibility copy used only during the output migration
+/modules/vm/legacy-outputs.tf

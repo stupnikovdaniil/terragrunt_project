@@ -36,6 +36,7 @@ variable "vm_config_file" {
 variable "vault_token" {
   description = "Vault token to authenticate against Vault server"
   type        = string
+  sensitive   = true
 }
 
 

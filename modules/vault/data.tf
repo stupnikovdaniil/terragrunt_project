@@ -11,6 +11,7 @@ data "vault_kv_secret_v2" "vm_config" {
 }
 
 output "vm_config" {
-  value = data.vault_kv_secret_v2.vm_config.data
+  value     = data.vault_kv_secret_v2.vm_config.data
+  sensitive = true
 }
 
