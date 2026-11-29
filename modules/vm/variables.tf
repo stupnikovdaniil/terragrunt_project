@@ -42,5 +42,5 @@ variable "vault_token" {
 
 variable "vault_path" {
   type        = string
-  description = "Vault path for VM secrets, e.g. 'vm/dev/jenkins-1'. Ignored if use_vault=false."
+  description = "Secret name within the secrets KV v2 mount, e.g. 'vm/dev/gptest'."
 }

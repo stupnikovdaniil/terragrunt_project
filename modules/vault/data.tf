@@ -7,7 +7,8 @@ variable "vm_name" {
 }
 
 data "vault_kv_secret_v2" "vm_config" {
-  name = "secrets/vm/${var.env}/${var.vm_name}"
+  mount = "secrets"
+  name  = "vm/${var.env}/${var.vm_name}"
 }
 
 output "vm_config" {

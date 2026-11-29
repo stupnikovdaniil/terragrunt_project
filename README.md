@@ -1,203 +1,85 @@
-# terragrunt_project
+# Proxmox Infrastructure with Terragrunt
 
-Проект для управления виртуальной инфраструктурой в **Proxmox** с помощью **Terraform + Terragrunt + Vault**.
+[Русский](README.ru.md) · [Infrastructure & Database Engineering Lab](https://github.com/stupnikovdaniil/infrastructure-lab)
 
-Основная идея проекта — описывать виртуальные машины и инфраструктурные контуры как код, минимизировать дублирование, удобно разделять окружения и сервисы, а также сохранять возможность независимо работать с отдельными VM и кластерами.
+Reusable VM provisioning for a personal Proxmox lab, using Terraform, Terragrunt and Vault. A shared module clones cloud-init templates; the directory hierarchy determines VM names, per-VM state locations and shared secret paths.
 
----
+The repository contains 30 VM configurations for database, Kubernetes and supporting service environments. These are **VM provisioning definitions**: they do not install Greenplum, PostgreSQL, Kubernetes, MinIO or the other named applications inside guests.
 
-## Что используется в проекте
+## Architecture
 
-- **Terraform** — создаёт и управляет ресурсами в Proxmox.
-- **Terragrunt** — надстройка над Terraform для организации структуры проекта, переиспользования конфигурации и разбиения инфраструктуры на независимые state.
-- **Vault** — хранение секретов:
-  - credentials для Proxmox API
-  - cloud-init пользователь / пароль
-  - SSH public key
-  - другие чувствительные параметры
-- **Proxmox** — платформа виртуализации.
-- **Cloud-init** — начальная настройка виртуальных машин.
-
----
-
-## Секреты и Terraform outputs
-
-VM-модуль возвращает только `vm_name`, `vm_ip` и `vault_path`. Пользователь cloud-init, пароль и SSH-ключ из Vault больше не экспортируются через `vault_user`, `vault_pass` и `vault_key`. Потребители этих удалённых outputs должны получать реквизиты непосредственно из Vault.
-
-Входной `vault_token` помечен как `sensitive`. Отдельный модуль `modules/vault` сохраняет интерфейс `vm_config` для передачи данных вызывающему модулю, но явно помечает этот output как `sensitive`, чтобы скрывать его в обычном CLI-выводе.
-
-`sensitive` не шифрует данные: `terraform output -json`, `terraform output -raw` и запрос sensitive output по имени могут раскрывать его значение. Секреты из Vault и cloud-init остаются в Terraform state и сохранённых планах; хранить эти файлы и журналы нужно с ограниченным доступом. State-файлы уже исключены из Git через `.gitignore`.
-
-### Переход для существующих VM
-
-Прямое удаление старых outputs может напечатать их прежние значения в diff плана. До первого plan/apply обновлённого VM-модуля выполните переход в два этапа:
-
-1. Из корня репозитория скопируйте `migrations/vm-outputs-sensitive.tf` в `modules/vm/legacy-outputs.tf`. Этот временный файл явно помечает старые outputs как sensitive и исключён из Git.
-2. Из каталога **каждой VM с прежним state** выполните `terragrunt apply -refresh-only` и проверьте план. Продолжайте только после успешного сохранения sensitive-маркировки во всех затронутых state. Это требует доступа к Vault и Proxmox.
-3. Удалите временную копию `modules/vm/legacy-outputs.tf`. Для каждой затронутой VM выполните `terragrunt plan`, убедитесь, что удаляются только outputs и нет изменений ресурсов, затем выполните `terragrunt apply` и снова проверьте план. Старые значения при удалении уже будут скрыты.
-
-Новые VM не требуют этого перехода. Если временные outputs оставить, их значения будут доступны через JSON/raw и state. Уже сохранённые журналы переход не очищает; если в них раскрывался действующий пароль или токен, его необходимо заменить.
-
-Проверка output-контракта без подключения к инфраструктуре (Python 3 и Terraform CLI):
-
-```sh
-python3 -m unittest discover -s tests -v
+```mermaid
+flowchart LR
+    A[VM directory] --> B[Terragrunt common.hcl]
+    Y[Nearest vm-config.yaml] --> B
+    M[vault-path.marker] --> B
+    B --> T[Terraform VM module]
+    V[Vault KV v2] --> T
+    T --> P[Proxmox API]
+    P --> C[Clone cloud-init template]
+    T --> S[Separate local state per VM]
 ```
 
-Тесты выполняют Terraform на фиктивных данных, используя реальные output-блоки и объявления переменных. Они не проверяют развёртывание VM и работу провайдеров.
+| Component | Responsibility |
+| --- | --- |
+| [live/common.hcl](live/common.hcl) | Resolve paths and inputs, generate providers, configure state |
+| [modules/vm](modules/vm) | Clone a VM; configure CPU, memory, disks, network and cloud-init |
+| `vm-config.yaml` | Non-secret settings for a VM or group |
+| `vault-path.marker` | Select the group sharing cloud-init credentials |
+| [modules/vault](modules/vault) | Optional standalone KV v2 reader; not used by the live VM hierarchy |
+| [tests](tests) | Local output-security and Terragrunt configuration checks |
 
----
-
-## Зачем нужен этот проект
-
-Проект решает несколько задач:
-
-- разделение инфраструктуры по средам (`dev`, `prod`);
-- описание отдельных сервисных контуров как набора VM;
-- динамическое формирование имён виртуальных машин из структуры каталогов;
-- переиспользование общих конфигов для группы VM;
-- использование общих секретов в рамках кластера, а не дублирование секретов для каждой VM;
-- хранение отдельного Terraform state для каждой VM;
-- возможность применять изменения точечно, к одной VM, без необходимости трогать весь контур.
-
----
-
-## Основные принципы
-
-### 1. Terraform как базовый слой
-
-Terraform используется как основной IaC-инструмент, который создаёт виртуальные машины в Proxmox через переиспользуемый модуль.
-
-### 2. Terragrunt как слой организации
-
-Terragrunt используется для того, чтобы:
-
-- не копировать одинаковую Terraform-конфигурацию по десяткам директорий;
-- выносить общую логику в `common.hcl`;
-- динамически вычислять параметры из структуры каталогов;
-- разбивать инфраструктуру на независимые state;
-- удобно масштабировать проект по мере роста количества окружений и VM.
-
-### 3. Отдельный state для каждой VM
-
-Каждая виртуальная машина имеет собственный state-файл.
-
-Это даёт несколько преимуществ:
-
-- можно работать с конкретной VM независимо от остальных;
-- изменение одной машины не требует затрагивать весь кластер;
-- проще локализовать ошибки и drift;
-- проще в будущем вынести state в удалённое хранилище, например в **S3-compatible backend**.
-
-Такой подход удобнее, чем схемы, где несколько VM описываются одним большим Terraform-слоем и обновление одной машины тянет за собой пересчёт или применение ко всему набору.
-
-### 4. Минимизация дублирования
-
-Каждая VM ищет конфиг сначала в своей локальной папке, а затем выше по дереву каталогов.
-
-Это позволяет:
-
-- задавать общие параметры сразу для группы VM;
-- переопределять только то, что отличается у конкретной машины;
-- не копировать одинаковые `vm-config.yaml` в каждую директорию.
-
-### 5. Использование Vault по кластерному принципу
-
-В проекте используется указатель `vault-path.marker`, который позволяет определить базовую директорию для формирования пути к секретам в Vault.
-
-Это нужно для того, чтобы:
-
-- не создавать отдельный набор секретов для каждой VM;
-- использовать общий набор секретов в рамках одного кластера или сервисного контура;
-- упростить сопровождение и уменьшить избыточность.
-
----
-
-## Пример упрощённой структуры
-
-Ниже приведён простой условный пример:
+## Layout and path resolution
 
 ```text
 live/
 ├── common.hcl
 ├── dev/
-│   ├── vault-path.marker
-│   ├── vm-config.yaml
-│   └── app/
-│       ├── 1/
-│       │   └── terragrunt.hcl
-│       ├── 2/
-│       │   └── terragrunt.hcl
-│       └── 3/
-│           └── terragrunt.hcl
+│   ├── gptest/               # Greenplum VM layout
+│   │   ├── vault-path.marker
+│   │   ├── vm-config.yaml
+│   │   ├── master/terragrunt.hcl
+│   │   └── segment/{1,2}/terragrunt.hcl
+│   ├── ha-postgres/          # Database and balancer VM groups
+│   ├── k8s/                 # Control, worker and balancer VM groups
+│   ├── platform/            # MinIO and Spark VM groups
+│   ├── guivm/
+│   └── mattermost/
+└── prod/jenkins-1/           # Environment label in the lab layout
+modules/
+├── vm/
+└── vault/
 ```
 
-## Как это работает на примере
+For `live/dev/gptest/master`:
 
-### Общая логика
+| Derived value | Result |
+| --- | --- |
+| VM name | `gptest-master` |
+| YAML configuration | `live/dev/gptest/vm-config.yaml` |
+| KV v2 mount | `secrets` |
+| VM secret name | `vm/dev/gptest` |
+| Proxmox API secret name | `vm/dev/proxmox` |
+| State path | `live/dev/states/gptest-master.tfstate` |
 
-В этом примере:
+The nearest `vault-path.marker` selects the secret group. Put it **below** `live/<environment>/`, such as `live/dev/gptest/`; a marker at the environment root is not supported by the current path expression. Without a marker, the VM directory itself supplies the secret path.
 
-- `common.hcl` содержит общую Terragrunt-логику для всех окружений;
-- `dev` и `prod` — разные среды;
-- `vault-path.marker` задаёт базовую директорию, относительно которой вычисляется путь к секретам в Vault;
-- `vm-config.yaml` задаёт общие параметры сразу для нескольких VM;
-- каждая VM имеет собственную директорию и собственный `terragrunt.hcl`.
+A local `vm-config.yaml` takes precedence over the nearest parent file. **Files are selected, not merged**: a local file must contain all required settings. An optional YAML `vm_name` overrides the Proxmox resource name; the state filename still uses the directory-derived name. Keep paths and names stable for existing VMs.
 
-### Формирование имени VM
+## Usage
 
-Если путь до VM выглядит так:
+### Prerequisites
 
-```text
-live/dev/app/2
-```
+- Terraform CLI and Terragrunt. Local checks were run with Terraform 1.16.3 and Terragrunt 0.77.22; other versions have not been verified here.
+- A reachable Proxmox node, storage, bridge and an existing cloud-init VM template. Template names in this repository are lab-specific.
+- A running Vault server with the `secrets` KV v2 mount, the records below, and a token with the required access.
+- A local tunnel or equivalent service at `http://127.0.0.1:18200`, the Vault endpoint currently configured in `live/common.hcl`.
 
-то имя виртуальной машины может быть сформировано динамически как:
+Generated providers use `telmate/proxmox` **3.0.1-rc8** and `hashicorp/vault` **>= 3.0.0**. Existing unit lock files record provider selections. Review provider upgrades explicitly; the Vault constraint currently has no upper bound.
 
-```text
-app-2
-```
+### Configure a VM
 
-Это удобно, потому что:
-
-- имя не нужно вручную прописывать в каждой директории;
-- структура каталогов сама становится источником истины;
-- проще масштабировать кластеры и добавлять новые узлы.
-
-### Работа с Vault
-
-Если `vault-path.marker` расположен на уровне:
-
-```text
-live/dev
-```
-
-то секреты могут браться из общего пути вида:
-
-```text
-vm/dev
-```
-
-Если marker расположен глубже, например на уровне кластера, то секреты можно сгруппировать уже на уровне конкретного сервисного контура.
-
-Это даёт возможность использовать:
-
-- общий SSH key для кластера;
-- общий cloud-init user;
-- общий cloud-init password;
-- и другие параметры, которые не хочется дублировать на каждую VM.
-
-### Работа с конфигами
-
-Если у VM нет локального `vm-config.yaml`, она может использовать конфиг, найденный выше по дереву.
-
-Например:
-
-- общий конфиг для всех VM можно положить в `live/dev/vm-config.yaml`;
-- конфиг для конкретного кластера — в `live/dev/app/vm-config.yaml`;
-- при необходимости локально в `live/dev/app/2` можно переопределить только отдельные параметры.
-
-## Пример параметров `vm-config.yaml`
+Edit the nearest YAML file to match your host. Example:
 
 ```yaml
 target_node: "pve"
@@ -205,51 +87,63 @@ template_name: "ubuntu-cloudinit-template"
 vm_cores: 2
 vm_memory: 4096
 vm_disk_size: "20G"
-
+vm_disk_storage: "local-lvm"
+vm_net_bridge: "vmbr0"
+vm_net_model: "virtio"
+tags: "dev;app"
 disks:
   - slot: scsi1
     size: 10G
-  - slot: scsi2
-    size: 20G
-
-tags: "dev,app"
-vm_net_bridge: "vmbr0"
-vm_net_model: "virtio"
-vm_disk_storage: "local-lvm"
 ```
 
-### Что здесь задаётся
+The first five fields are required. Memory is specified in MiB. The module reserves `scsi0` for the system disk and `ide2` for cloud-init. Use distinct extra disk slots, excluding those two. The extra disk storage is the same as the system disk storage.
 
-- `target_node` — узел Proxmox, где будет создана VM;
-- `template_name` — шаблон cloud-init VM;
-- `vm_cores` / `vm_memory` — CPU и RAM;
-- `vm_disk_size` — размер системного диска;
-- `disks` — дополнительные диски;
-- `tags` — теги VM в Proxmox;
-- `vm_net_bridge` — bridge для сети;
-- `vm_net_model` — тип сетевого интерфейса;
-- `vm_disk_storage` — storage backend в Proxmox.
+Populate Vault through your normal secret-management workflow; do not put real values into YAML or Git:
 
----
+| Record inside `secrets` | Required keys |
+| --- | --- |
+| `vm/<environment>/proxmox` | `api_url`, `username`, `password` |
+| Derived VM/group secret, e.g. `vm/dev/gptest` | `cloudinit_user`, `cloudinit_password`, `ssh_public_key` |
 
-## Почему выбран такой подход
+`ssh_public_key` must contain a public key. Static addressing can be supplied through the `ipconfig0` Terraform input in a unit's `inputs`; the default is `ip=dhcp`.
 
-Такой подход удобен тем, что:
+### Plan one VM
 
-- инфраструктура разбивается на небольшие независимые элементы;
-- можно управлять отдельной VM без необходимости затрагивать весь кластер;
-- структура остаётся читаемой даже при росте количества окружений;
-- секреты централизованы;
-- общие параметры наследуются автоматически;
-- state уже логически отделён и готов к переносу в удалённое хранилище.
+**Existing states need the [output migration](docs/security.md) before the first plan with this version.**
 
-## Итог
+Read the token without placing it in shell history; this example uses Bash:
 
-Этот проект показывает подход к организации IaC-инфраструктуры, где:
+```bash
+read -r -s -p 'Vault token: ' VAULT_TOKEN
+printf '\n'
+export VAULT_TOKEN
+cd live/dev/gptest/master
+terragrunt init
+terragrunt plan
+# After reviewing the plan:
+terragrunt apply
+unset VAULT_TOKEN
+```
 
-- Terraform отвечает за создание ресурсов;
-- Terragrunt — за структуру, наследование и работу со state;
-- Vault — за секреты;
-- структура каталогов становится частью логики именования, конфигурации и группировки инфраструктуры.
+Apply changes from a single VM directory. Review resource replacement, disk and network changes before proceeding. `vm_name`, `vm_ip` and `vault_path` are the VM module's outputs; credentials are retrieved from Vault directly.
 
-В результате получается более удобная, масштабируемая и менее избыточная схема управления виртуальными машинами и кластерами.
+## Design decisions and limitations
+
+- **One state per VM** keeps each apply scoped to one unit. The backend is local: there is no shared remote locking, managed backup or team workflow in this repository. Protect and back up state; do not run concurrent operations on it.
+- **Path-derived names and secret groups** reduce repeated inputs. Renaming a directory can select a different state and Vault path; it is not an automatic infrastructure migration.
+- **Shared YAML without overlays** keeps lookup simple. Different VM roles use separate complete configuration files.
+- **Vault centralizes credentials**, but Terraform still stores retrieved values in state. Sensitive outputs are display controls. Read the [security and migration guide](docs/security.md).
+- **Lab connection defaults:** Proxmox TLS certificate verification is currently disabled (`pm_tls_insecure = true`), and Vault uses loopback HTTP. Configure trusted TLS endpoints before adapting this to a shared or remote environment.
+- The module ignores drift in `network` and `sshkeys`. Changes to those fields will not update an existing VM through this module; review that lifecycle rule before expecting network or SSH-key rotation.
+- `modules/vm/templates/cloud-init.tpl` is an unused template. The active module passes cloud-init values directly to the Proxmox provider.
+
+## Validation
+
+```sh
+terraform fmt -check -recursive modules migrations
+python3 -m unittest discover -s tests -v
+```
+
+Python 3.10+ and Terraform are needed for output tests. With Terragrunt on `PATH`, the configuration test also renders all 30 VM units using a synthetic token, checks required inputs and verifies distinct state paths. Set `TERRAGRUNT_BIN` to use a binary outside `PATH`. Missing CLIs cause the corresponding tests to be skipped; read the test summary.
+
+These checks do not deploy VMs, authenticate to Vault or verify provider/API compatibility. No live Proxmox deployment was performed as part of this review.

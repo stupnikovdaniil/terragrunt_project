@@ -5,6 +5,17 @@
 *.tfstate.*
 crash.log
 crash.*.log
+*.tfplan
+*.plan
+*.tfvars
+*.tfvars.json
+!*.example.tfvars
+!*.example.tfvars.json
+terragrunt-debug.tfvars.json
+terragrunt_rendered.json
+.env
+.env.*
+!.env.example
 
 # Secrets / certs
 *.pem
