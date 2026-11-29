@@ -5,6 +5,17 @@
 *.tfstate.*
 crash.log
 crash.*.log
+*.tfplan
+*.plan
+*.tfvars
+*.tfvars.json
+!*.example.tfvars
+!*.example.tfvars.json
+terragrunt-debug.tfvars.json
+terragrunt_rendered.json
+.env
+.env.*
+!.env.example
 
 # Secrets / certs
 *.pem
@@ -27,3 +38,6 @@ __pycache__/
 
 # Rendered / generated
 rendered/
+
+# Temporary compatibility copy used only during the output migration
+/modules/vm/legacy-outputs.tf

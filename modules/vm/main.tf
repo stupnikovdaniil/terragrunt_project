@@ -3,8 +3,8 @@ terraform {
 }
 
 locals {
-  vault        = data.vault_kv_secret_v2.vm.data
-  config_raw   = yamldecode(file(var.vm_config_file))
+  vault      = data.vault_kv_secret_v2.vm.data
+  config_raw = yamldecode(file(var.vm_config_file))
 
   config = merge(
     local.config_raw,
@@ -23,7 +23,7 @@ data "vault_kv_secret_v2" "vm" {
 
 
 data "vault_kv_secret_v2" "proxmox" {
-  name = "/vm/${var.env}/proxmox"
+  name  = "/vm/${var.env}/proxmox"
   mount = "secrets"
 }
 
@@ -32,7 +32,7 @@ resource "proxmox_vm_qemu" "vm" {
   target_node = local.config.target_node
   clone       = local.config.template_name
   os_type     = "cloud-init"
-  
+
   cores  = local.config.vm_cores
   memory = local.config.vm_memory
 
@@ -40,8 +40,8 @@ resource "proxmox_vm_qemu" "vm" {
   bootdisk = "scsi0"
 
   serial {
-    id    = 0
-    type  = "socket"
+    id   = 0
+    type = "socket"
   }
 
   vga {
@@ -62,24 +62,24 @@ resource "proxmox_vm_qemu" "vm" {
   }
 
   dynamic "disk" {
-  for_each = {
-    for d in lookup(local.config, "disks", []) :
-    d.slot => d if d.slot != "scsi0"
-  }
+    for_each = {
+      for d in lookup(local.config, "disks", []) :
+      d.slot => d if d.slot != "scsi0"
+    }
 
-  content {
-    slot    = disk.value.slot
-    type    = "disk"
-    storage = lookup(local.config, "vm_disk_storage", "local-lvm")
-    size    = disk.value.size
-  }
+    content {
+      slot    = disk.value.slot
+      type    = "disk"
+      storage = lookup(local.config, "vm_disk_storage", "local-lvm")
+      size    = disk.value.size
+    }
   }
   network {
     id     = 0
     model  = lookup(local.config, "vm_net_model", "virtio")
     bridge = lookup(local.config, "vm_net_bridge", "vmbr0")
   }
-  
+
   ipconfig0 = coalesce(var.ipconfig0, "ip=dhcp")
 
   sshkeys    = local.vault["ssh_public_key"]
